@@ -7,6 +7,7 @@
   "command.downloadModel.title": "Download model for offline use",
   "command.storage.title": "Open library folder",
   "command.settings.title": "Settings",
+  "command.mcpSetup.title": "Copy MCP setup",
   "command.logs.title": "Show engine log",
   "view.library.name": "Library",
   "config.model.description": "large-v3 prioritizes multilingual quality. turbo and smaller models reduce time and memory use.",

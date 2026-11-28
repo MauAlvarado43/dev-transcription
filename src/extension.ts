@@ -10,6 +10,7 @@ import { Cancelled } from './process';
 import { VIDEO_EXTENSIONS, subtitles, exportMarkdown, speakerText } from './domain';
 import { jobProgressLabel } from './progress';
 import { DEFAULT_DIALOGUE_OPTIONS, type DialogueOptions } from './dialogues';
+import { installMcpServer, mcpNodePath, mcpSetup, type McpClient } from './mcp-setup';
 
 type Message = { type: string; id?: string; name?: string; collectionId?: string; query?: string; text?: string; revision?: number; format?: string; speakerId?: string; segmentId?: string; key?: string; value?: unknown };
 interface Editor { panel: vscode.WebviewPanel; revision: number }
@@ -20,6 +21,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const store = new LibraryStore(path.join(root, 'library'));
   await store.init();
   const output = vscode.window.createOutputChannel('Dev Transcription');
+  const bundledMcp = path.join(context.extensionPath, 'dist', 'mcp.cjs');
+  const installedMcp = path.join(root, 'mcp.cjs');
+  void installMcpServer(bundledMcp, installedMcp, true).catch(error => output.appendLine(String(error)));
   const engine = new Engine(context.extensionPath, root, output);
   const editors = new Map<string, Editor>();
   const closing = new Map<string, Promise<void>>();
@@ -35,16 +39,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let settingsPanel: vscode.WebviewPanel | undefined;
   let disposed = false;
   let refreshTimer: NodeJS.Timeout | undefined;
+  let refreshProgressOnly = true;
   let searchVersion = 0;
   const queue = new TranscriptionQueue(store, engine, completed => {
     if (disposed) return;
     if (completed) void detail(completed).catch(report);
-    scheduleRefresh();
-  }, report);
-  async function library(): Promise<void> {
+    scheduleRefresh(true);
+  }, report, async (title, error) => {
+    const gpu = t('retryGpu'), cpu = t('continueCpu');
+    const answer = await vscode.window.showWarningMessage(t(/out of memory/i.test(error) ? 'gpuOutOfMemory' : 'gpuFailed', { title }), gpu, cpu);
+    return answer === gpu ? 'gpu' : answer === cpu ? 'cpu' : undefined;
+  });
+  async function library(progressOnly = false): Promise<void> {
     if (disposed) return;
     const state = { collections: await store.collections(), videos: await store.videos(), jobs: queue.snapshot() };
-    await sidebar?.webview.postMessage({ type: 'library', locale: locale(), state, options: engine.options(), ready: await engine.ready() });
+    await sidebar?.webview.postMessage({ type: 'library', locale: locale(), state, progressOnly, options: engine.options(), ready: await engine.ready() });
     for (const [id, editor] of editors) void editor.panel.webview.postMessage({ type: 'job', locale: locale(), job: state.jobs.find(j => j.id === id) ?? null });
     if (state.jobs.length) {
       const active = state.jobs.find(j => j.state === 'running');
@@ -53,9 +62,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       status.show();
     } else status.hide();
   }
-  function scheduleRefresh(): void {
+  function scheduleRefresh(progressOnly = false): void {
+    refreshProgressOnly &&= progressOnly;
     if (refreshTimer) return;
-    refreshTimer = setTimeout(() => { refreshTimer = undefined; void library().catch(report); }, 150);
+    refreshTimer = setTimeout(() => {
+      refreshTimer = undefined;
+      const progressOnly = refreshProgressOnly;
+      refreshProgressOnly = true;
+      void library(progressOnly).catch(report);
+    }, 150);
   }
   function readingOptions(): DialogueOptions {
     const c = vscode.workspace.getConfiguration('devTranscription');
@@ -89,6 +104,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   async function settingsData(): Promise<void> {
     await settingsPanel?.webview.postMessage({ type: 'settings', locale: locale(), options: engine.options(), readingOptions: readingOptions(), ready: await engine.ready(), pythonPath: vscode.workspace.getConfiguration('devTranscription').get('pythonPath', '') });
   }
+  async function copyMcpSetup(): Promise<void> {
+    const clients: (vscode.QuickPickItem & { client: McpClient })[] = [
+      { label: 'Codex', client: 'codex' },
+      { label: 'Claude Code', client: 'claude-code' },
+      { label: 'Claude Desktop', client: 'claude-desktop' },
+    ];
+    const choice = await vscode.window.showQuickPick(clients, { placeHolder: t('mcpChooseClient') });
+    if (!choice) return;
+    const node = await mcpNodePath();
+    await installMcpServer(bundledMcp, installedMcp);
+    await vscode.env.clipboard.writeText(mcpSetup(choice.client, node, installedMcp, store.root));
+    void vscode.window.showInformationMessage(t(choice.client === 'claude-desktop' ? 'mcpDesktopCopied' : 'mcpCommandCopied'));
+  }
   async function showSettings(): Promise<void> {
     if (settingsPanel) { settingsPanel.reveal(); await settingsData(); return; }
     const panel = vscode.window.createWebviewPanel('devTranscription.settings', t('settingsTitle'), vscode.ViewColumn.One, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'dist')] });
@@ -120,6 +148,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         case 'setup': await engine.setup(); await settingsData(); await library(); break;
         case 'download': await engine.downloadModel(); await settingsData(); break;
         case 'storage': await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(store.root)); break;
+        case 'mcpSetup': await copyMcpSetup(); break;
         case 'logs': output.show(); break;
         case 'nativeSettings': await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:raide.dev-transcription'); break;
       }
@@ -324,5 +353,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   command('downloadModel', () => engine.downloadModel());
   command('storage', () => vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(store.root)));
   command('settings', showSettings);
+  command('mcpSetup', copyMcpSetup);
   command('logs', () => output.show());
 }

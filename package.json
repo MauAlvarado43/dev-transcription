@@ -81,6 +81,11 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "devTranscription.mcpSetup",
+        "title": "%command.mcpSetup.title%",
+        "category": "Dev Transcription"
+      },
+      {
         "command": "devTranscription.logs",
         "title": "%command.logs.title%",
         "category": "Dev Transcription"
@@ -252,11 +257,13 @@
     "package": "npm run check && node scripts/package.mjs"
   },
   "devDependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
     "@types/node": "^22.10.0",
     "@types/vscode": "^1.90.0",
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.25.0",
     "tsx": "^4.20.0",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "zod": "^4.6.7"
   }
 }

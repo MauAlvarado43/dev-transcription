@@ -85,6 +85,9 @@ function libraryPage(): void {
   let state: LibraryState = { collections: [], videos: [], jobs: [] };
   let query = typeof saved.query === 'string' ? saved.query : '';
   let matches = new Set<string>();
+  let libraryContents: string | undefined;
+  let visibleVideos = 0;
+  const videoRows = new Map<string, (job?: Job) => void>();
   let searchPending: ReturnType<typeof setTimeout> | undefined;
   const persist = () => vscode.setState({ collapsed: [...collapsed], query });
   const search = $<HTMLInputElement>('search'); search.value = query;
@@ -97,28 +100,51 @@ function libraryPage(): void {
   $('new').onclick = create; $('import').onclick = () => send('import');
   $('settings').onclick = () => send('settings');
   function videoRow(video: Video): HTMLElement {
-    const job = state.jobs.find(j => j.id === video.id);
     const row = element('div', 'video-row');
     const open = button('', () => send('open', { id: video.id }), 'video-open', t('openVideo', { title: video.title }));
-    const icon = element('span', 'video-icon', job ? '◌' : video.transcribedAt ? '≡' : '▷'); icon.setAttribute('aria-hidden', 'true');
+    const icon = element('span', 'video-icon'); icon.setAttribute('aria-hidden', 'true');
     const copy = element('span', 'video-copy'); const name = element('span', 'video-title', video.title);
-    const subtitle = (job ? localizeMessage(job.message) : undefined) ?? (video.error ? t('videoError') : video.transcribedAt ? t('transcriptSaved') : t('pending'));
-    const meta = element('span', 'video-meta', `${size(video.bytes)} · ${subtitle}`);
-    meta.title = meta.textContent ?? '';
-    if (job) {
-      meta.classList.add('job-meta');
-      meta.replaceChildren(element('span', 'stage-name', job.stage ? stageLabel(job.stage) : localizeMessage(job.message)), element('span', 'stage-percent', job.percent !== undefined ? `${Math.floor(job.percent)}%` : job.state === 'queued' ? '' : t('inProgress')));
-    }
-    if (video.error && !job) meta.classList.add('danger');
+    const meta = element('span', 'video-meta');
+    const stage = element('span', 'stage-name');
+    const percent = element('span', 'stage-percent');
     copy.append(name, meta); open.append(icon, copy); row.append(open);
     const menu = element('details', 'menu'); const trigger = element('summary', 'menu-trigger', '⋯'); trigger.title = t('actionsFor', { name: video.title }); trigger.setAttribute('aria-label', trigger.title);
     const options = element('div', 'menu-options');
-    options.append(button(job ? t('cancelJob') : video.transcribedAt ? t('regenerate') : t('transcribe'), () => { send(job ? 'cancel' : 'transcribe', { id: video.id }); menu.open = false; }, 'menu-item'));
-    options.append(button(t('rename'), () => form('videoName', video.title, name => send('rename', { id: video.id, name })), 'menu-item'));
-    options.append(button(t('moveToCollectionMore'), () => moveForm(video), 'menu-item'));
-    options.append(button(t('delete'), () => send('delete', { id: video.id }), 'menu-item danger'));
+    const menuItem = (label: string, action: () => void, className = 'menu-item') => button(label, () => {
+      menu.open = false;
+      trigger.focus();
+      action();
+    }, className);
+    let job: Job | undefined;
+    const transcribe = menuItem('', () => send(job ? 'cancel' : 'transcribe', { id: video.id }));
+    options.append(transcribe);
+    options.append(menuItem(t('rename'), () => form('videoName', video.title, name => send('rename', { id: video.id, name }))));
+    options.append(menuItem(t('moveToCollectionMore'), () => moveForm(video)));
+    options.append(menuItem(t('delete'), () => send('delete', { id: video.id }), 'menu-item danger'));
     menu.append(trigger, options); row.append(menu);
-    if (job) { const progress = element('progress'); progress.max = 100; if (job.percent !== undefined) progress.value = job.percent; progress.setAttribute('aria-label', jobProgressLabel(job)); row.append(progress); }
+    const progress = element('progress'); progress.max = 100; row.append(progress);
+    videoRows.set(video.id, next => {
+      job = next;
+      const subtitle = job ? localizeMessage(job.message) : video.error ? t('videoError') : video.transcribedAt ? t('transcriptSaved') : t('pending');
+      meta.title = `${size(video.bytes)} · ${subtitle}`;
+      icon.textContent = job ? '◌' : video.transcribedAt ? '≡' : '▷';
+      meta.classList.toggle('job-meta', Boolean(job));
+      meta.classList.toggle('danger', Boolean(video.error && !job));
+      if (job) {
+        if (!stage.isConnected) meta.replaceChildren(stage, percent);
+        stage.textContent = job.stage ? stageLabel(job.stage) : subtitle;
+        percent.textContent = job.percent !== undefined ? `${Math.floor(job.percent)}%` : job.state === 'queued' ? '' : t('inProgress');
+        progress.setAttribute('aria-label', jobProgressLabel(job));
+      } else meta.textContent = meta.title;
+      progress.hidden = !job;
+      if (job?.percent === undefined) progress.removeAttribute('value'); else progress.value = job.percent;
+      const label = job ? t('cancelJob') : video.transcribedAt ? t('regenerate') : t('transcribe');
+      if (transcribe.textContent !== label) {
+        transcribe.textContent = label;
+        transcribe.title = label;
+        transcribe.setAttribute('aria-label', label);
+      }
+    });
     return row;
   }
   function moveForm(video: Video): void {
@@ -133,13 +159,14 @@ function libraryPage(): void {
   }
   function render(): void {
     const host = $('collections'); host.replaceChildren();
+    videoRows.clear();
     const q = query.toLocaleLowerCase();
-    let visible = 0;
+    visibleVideos = 0;
     for (const [index, collection] of state.collections.entries()) {
       const videos = state.videos.filter(v => v.collectionId === collection.id);
       const filtered = videos.filter(v => !q || collection.name.toLocaleLowerCase().includes(q) || v.title.toLocaleLowerCase().includes(q) || matches.has(v.id));
       if (q && !filtered.length && !collection.name.toLocaleLowerCase().includes(q)) continue;
-      visible += filtered.length;
+      visibleVideos += filtered.length;
       const card = element('section', `collection color-${index % 6}`);
       const head = element('div', 'collection-head');
       const toggle = button('', () => { if (collapsed.has(collection.id)) collapsed.delete(collection.id); else collapsed.add(collection.id); persist(); render(); }, 'collection-toggle', collection.name);
@@ -160,19 +187,31 @@ function libraryPage(): void {
       }
       host.append(card);
     }
-    $('summary').textContent = t('librarySummary', { videos: countedText('videos', query ? visible : state.videos.length), status: state.jobs.length ? t('queueCount', { count: state.jobs.length }) : t('savedLocally') });
     if (!host.childElementCount) {
       const empty = element('div', 'empty');
       empty.append(element('div', 'empty-icon', '▷'), element('h2', '', query ? t('noMatches') : t('emptyLibrary')), element('p', '', query ? t('searchHint') : t('emptyLibraryHint')));
       if (!query) empty.append(button(t('importVideos'), () => send('import'), 'button primary'));
       host.append(empty);
     }
+    renderJobs();
+  }
+  function renderJobs(): void {
+    const jobs = new Map(state.jobs.map(job => [job.id, job]));
+    for (const [id, update] of videoRows) update(jobs.get(id));
+    $('summary').textContent = t('librarySummary', { videos: countedText('videos', query ? visibleVideos : state.videos.length), status: state.jobs.length ? t('queueCount', { count: state.jobs.length }) : t('savedLocally') });
   }
   window.addEventListener('message', ({ data: m }) => {
     if (m.type === 'library') {
-      state = m.state; error(''); render();
-      if (query) send('search', { query });
-    } else if (m.type === 'search' && m.query === query) { matches = new Set(m.matches); render(); }
+      state = m.state; error('');
+      const contents = JSON.stringify([state.collections, state.videos]);
+      const changed = contents !== libraryContents;
+      if (changed) { libraryContents = contents; render(); }
+      else renderJobs();
+      if (query && (changed || !m.progressOnly)) send('search', { query });
+    } else if (m.type === 'search' && m.query === query) {
+      const next = new Set<string>(m.matches);
+      if (next.size !== matches.size || [...next].some(id => !matches.has(id))) { matches = next; render(); }
+    }
     else if (m.type === 'composeCollection') create();
     else if (m.type === 'error') error(m.message);
   });
@@ -336,6 +375,7 @@ function editorPage(): void {
 function settingsPage(): void {
   app.className = 'settings';
   app.innerHTML = `<span class="eyebrow">DEV TRANSCRIPTION</span><h1>${h('settings')}</h1><p class="muted">${h('settingsSubtitle')}</p><p id="error" class="error" role="alert" hidden></p><p id="setting-status" class="muted" role="status">${h('autoSaveHint')}</p><main class="settings-grid"><section class="settings-card"><h2>${h('transcription')}</h2><div id="transcription-fields"></div></section><section class="settings-card"><h2>${h('reading')}</h2><div id="reading-fields"></div></section><section class="settings-card"><h2>${h('speakers')}</h2><div id="speaker-fields"></div></section><section class="settings-card"><h2>${h('engineStorage')}</h2><div id="engine" class="engine"></div><div id="runtime-fields"></div><div class="actions"><button id="setup" class="button primary">${h('setupEngine')}</button><button id="download" class="button subtle">${h('downloadModels')}</button><button id="logs" class="button subtle">${h('engineLog')}</button></div><p class="hint">${h('downloadHint')}</p><div class="actions"><button id="storage" class="button subtle">${h('openStorage')}</button><button id="native" class="button subtle">${h('advancedSettings')}</button></div></section></main>`;
+  app.querySelector('main')!.insertAdjacentHTML('beforeend', `<section class="settings-card"><h2>${h('mcpAgents')}</h2><p class="hint">${h('mcpHint')}</p><button id="mcp-setup" class="button subtle">${h('mcpSetup')}</button></section>`);
   localizeMarkup(app);
   const controls = new Map<string, HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>();
   function field(section: string, key: string, label: string, hint: string, type: 'text' | 'number' | 'checkbox' | 'textarea' | 'select', choices: [string, string][] = []): void {
@@ -376,6 +416,7 @@ function settingsPage(): void {
   renderFields();
   window.addEventListener('localechange', renderFields);
   $('setup').onclick = () => send('setup'); $('download').onclick = () => send('download'); $('logs').onclick = () => send('logs'); $('storage').onclick = () => send('storage'); $('native').onclick = () => send('nativeSettings');
+  $('mcp-setup').onclick = () => send('mcpSetup');
   window.addEventListener('message', ({ data: m }) => {
     if (m.type === 'settings') {
       for (const [key, control] of controls) {

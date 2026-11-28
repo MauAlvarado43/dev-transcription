@@ -5,6 +5,8 @@
 !CHANGELOG.md
 !LICENSE
 !dist/extension.js
+!dist/mcp.cjs
+!dist/mcp-licenses.txt
 !dist/webview.js
 !dist/webview.css
 !media/dev-transcription.svg

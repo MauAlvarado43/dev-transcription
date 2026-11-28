@@ -30,13 +30,31 @@ Each video's `⋯` menu supports transcription, cancellation, renaming, moving, 
 
 Videos are **copied** into the library. Deleting a copy uses the trash and preserves the original. Large imports require enough space for a copy. Cancelling an import stops subsequent files after the current copy finishes.
 
+## Use transcripts with agents
+
+The extension includes a local, read-only MCP server for **Codex**, **Claude Code**, and **Claude Desktop**. It reads saved transcripts from the VS Code profile where you set it up. The client launches the server on demand, so the library is available with VS Code closed. Setup requires **Node.js 20 or later** on your PATH.
+
+1. In Dev Transcription, open **Settings → Agents (MCP) → Copy MCP setup**. You can also run **Dev Transcription: Copy MCP setup** from the Command Palette.
+2. Choose your client. For Codex or Claude Code, run the copied command in a local terminal (PowerShell on Windows), then open a new agent session. For Claude Desktop, merge the copied entry into `mcpServers` in `claude_desktop_config.json` and restart the app. [Codex setup](https://developers.openai.com/codex/mcp) · [Claude Code setup](https://code.claude.com/docs/en/mcp) · [Claude Desktop setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
+3. Ask the agent a question such as “Search my Dev Transcription library for the deployment decision, then tell me who made it and cite the video and timestamp.”
+
+| Tool | Purpose |
+| --- | --- |
+| `list_transcripts` | Browse saved transcripts and get their video IDs. Filter by collection name if needed. |
+| `search_transcripts` | Find words or phrases in edited text, speaker names, video titles, and collections. Filter by collection or speaker. Search ignores case and accents. |
+| `read_transcript` | Read passages by video ID, with optional time bounds in seconds. Saved edits, speaker names, and timing are available where present. |
+
+All three tools return `nextOffset` when there are more results. The server reads on-device files and uses standard input and output to communicate with the client. Transcript passages returned by a tool become available to that agent and are handled under the client's data settings.
+
+After updating the extension, open VS Code once to refresh the bundled server, then reconnect the client. To switch to a different VS Code profile's library, copy the setup again from that profile and replace the client's existing `dev-transcription` entry.
+
 ## Local engine
 
 The extension uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) with **Whisper large-v3**, multilingual recognition, a beam size of five, and voice activity detection to filter silence. Quality takes priority over speed. Audio is transcribed without translation.
 
 With the conversation language set to **Automatic**, recognition chooses only Spanish or English for each speech segment and supports both in the same conversation. The decoder stays fixed to the selected language instead of enabling detection of every language. If recognition still produces an unrelated script, the segment is marked as unrecognized. Context resets between short segments to reduce accidental translation into the dominant language; very brief language switches within a sentence can still fail.
 
-- **NVIDIA:** automatic processing tries CUDA with FP16. On Linux, the installer prepares cuBLAS and cuDNN inside the private environment. If CUDA fails, the job retries on CPU with INT8.
+- **NVIDIA:** automatic processing tries CUDA with FP16. On Linux, the installer prepares cuBLAS and cuDNN inside the private environment. If CUDA fails, a notification lets you retry on the GPU or continue on CPU with INT8; closing it stops the job.
 - **CPU:** works without NVIDIA, including Apple and AMD hardware. `large-v3` can be slow; `turbo`, `medium`, `small`, `base`, and `tiny` reduce time and memory use.
 - **Python:** when `uv` is available, the extension creates a Python 3.12 environment. Otherwise, it uses `python3` (`python` on Windows) with `venv` and `pip`. Set `devTranscription.pythonPath` to choose an executable. Python 3.12 is recommended for compatible binary packages.
 - PyAV includes FFmpeg libraries; you do not need the FFmpeg executable.
@@ -129,7 +147,7 @@ python3 scripts/verify-package.py
 
 Install the generated `dist/dev-transcription-<version>.vsix` with `code --install-extension`. Open the project and press `F5` → **Run Dev Transcription** to launch a development host. `npm run watch` rebuilds as you edit.
 
-TypeScript is split into domain rules, storage, processes, engine, queue, VS Code host, interface, and localization. `python/transcribe.py` is the local worker, communicating through JSON lines. The extension has no production npm dependencies. Its VSIX contains bundled code, the interface, translation catalogs, and the Python worker, without models or environments.
+TypeScript is split into domain rules, storage, processes, engine, queue, VS Code host, interface, MCP, and localization. `python/transcribe.py` is the local worker, communicating through JSON lines. The VSIX contains bundled code, the interface, translation catalogs, the MCP server, and the Python worker. Models and Python environments are installed separately.
 
 GitHub Actions validates and packages pull requests and pushes to `develop` and `main`. A push to `main` with a new version creates `v<version>` and a release containing the validated VSIX and the matching English changelog section. See [RELEASE.md](RELEASE.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
 

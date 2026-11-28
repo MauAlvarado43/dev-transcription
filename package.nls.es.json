@@ -7,6 +7,7 @@
   "command.downloadModel.title": "Descargar modelo para uso sin conexión",
   "command.storage.title": "Abrir carpeta de la biblioteca",
   "command.settings.title": "Configuración",
+  "command.mcpSetup.title": "Copiar configuración MCP",
   "command.logs.title": "Mostrar registro del motor",
   "view.library.name": "Biblioteca",
   "config.model.description": "large-v3 prioriza calidad multilingüe. turbo y los modelos pequeños reducen tiempo y memoria.",

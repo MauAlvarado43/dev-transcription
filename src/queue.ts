@@ -2,7 +2,7 @@ import { english } from './i18n';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Engine } from './engine';
+import { Engine, GpuFailureChoice } from './engine';
 import { Job } from './domain';
 import { LibraryStore } from './store';
 import { Cancelled } from './process';
@@ -14,7 +14,8 @@ export class TranscriptionQueue {
   private draining = false;
   private disposed = false;
   constructor(private readonly store: LibraryStore, private readonly engine: Engine,
-    private readonly changed: (completed?: string) => void, private readonly failed: (message: string) => void) {}
+    private readonly changed: (completed?: string) => void, private readonly failed: (message: string) => void,
+    private readonly gpuFailed: (title: string, error: string) => Promise<GpuFailureChoice>) {}
   snapshot(): Job[] { return [...this.jobs.values()].map(j => ({ ...j, stages: j.stages?.map(s => ({ ...s })) })); }
   has(id: string): boolean { return this.jobs.has(id); }
   async add(id: string): Promise<void> {
@@ -47,7 +48,7 @@ export class TranscriptionQueue {
           const result = await this.engine.transcribe(await this.store.source(id), temp, controller.signal, e => {
             updateJobProgress(job, e);
             this.changed();
-          });
+          }, async error => this.gpuFailed((await this.store.video(id)).title, error));
           if (controller.signal.aborted) throw new Cancelled();
           updateJobProgress(job, { stage: 'saving', message: english.queueSaving });
           this.changed();

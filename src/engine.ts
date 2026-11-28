@@ -2,12 +2,13 @@ import { t, english, localizeMessage } from './i18n';
 import * as vscode from 'vscode';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { runProcess } from './process';
+import { runProcess, Cancelled } from './process';
 import { parseTranscript, Transcript } from './domain';
 import type { ProgressEvent } from './progress';
 
 export interface EngineOptions { model: string; device: string; language: string; prompt: string; offline: boolean; diarization: boolean; numSpeakers: number; speakerThreshold: number }
 export interface EngineEvent extends ProgressEvent { type: string; cuda?: number }
+export type GpuFailureChoice = 'gpu' | 'cpu' | undefined;
 export class Engine implements vscode.Disposable {
   private operations = new Set<AbortController>();
   private installing?: Promise<void>;
@@ -82,18 +83,29 @@ export class Engine implements vscode.Disposable {
       } finally { listener.dispose(); this.operations.delete(controller); }
     });
   }
-  async transcribe(input: string, output: string, signal: AbortSignal, event: (e: EngineEvent) => void): Promise<Transcript> {
+  async transcribe(input: string, output: string, signal: AbortSignal, event: (e: EngineEvent) => void, gpuFailed: (error: string) => Promise<GpuFailureChoice>): Promise<Transcript> {
     const options = this.options();
     const args = ['--model', options.model, '--language', options.language, '--prompt', options.prompt, '--input', input, '--output', output, '--num-speakers', String(options.numSpeakers), '--speaker-threshold', String(options.speakerThreshold), ...(options.diarization ? [] : ['--no-speakers']), ...(options.offline ? ['--offline'] : [])];
     if (options.device === 'auto') {
       let cuda = false;
       await this.worker(['--check'], signal, e => { if (e.type === 'ready') cuda = (e.cuda ?? 0) > 0; });
       if (cuda) {
-        try { await this.worker([...args, '--device', 'cuda'], signal, event); }
-        catch (error) {
-          if (signal.aborted) throw error;
-          event({ type: 'status', stage: 'preparing', restart: true, message: english.cpuRetry });
-          await this.worker([...args, '--device', 'cpu'], signal, event);
+        for (;;) {
+          try { await this.worker([...args, '--device', 'cuda'], signal, event); break; }
+          catch (error) {
+            if (signal.aborted) throw error;
+            event({ type: 'status', message: english.gpuFailedWaiting });
+            // The prompt cannot be closed programmatically, so a job cancelled meanwhile must not wait for it.
+            const choice = await new Promise<GpuFailureChoice>((resolve, reject) => {
+              const abort = () => reject(new Cancelled());
+              signal.addEventListener('abort', abort, { once: true });
+              gpuFailed(error instanceof Error ? error.message : String(error)).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+            });
+            // Dismissing the prompt stops the job without recording a failure.
+            if (!choice) throw new Cancelled();
+            event({ type: 'status', stage: 'preparing', restart: true, message: choice === 'cpu' ? english.cpuSwitch : english.gpuRetry });
+            if (choice === 'cpu') { await this.worker([...args, '--device', 'cpu'], signal, event); break; }
+          }
         }
       } else await this.worker([...args, '--device', 'cpu'], signal, event);
     } else await this.worker([...args, '--device', options.device], signal, event);

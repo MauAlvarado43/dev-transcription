@@ -15,32 +15,24 @@ async function optionalText(file: string): Promise<string | undefined> {
   try { return await fs.readFile(file, 'utf8'); }
   catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw e; }
 }
-export class LibraryStore {
-  private serial: Promise<unknown> = Promise.resolve();
+export class LibraryReader {
   constructor(readonly root: string) {}
-  private mutate<T>(action: () => Promise<T>): Promise<T> {
-    const result = this.serial.then(action);
-    this.serial = result.catch(() => {});
-    return result;
-  }
-  async init(): Promise<void> {
-    await fs.mkdir(path.join(this.root, 'collections'), { recursive: true });
-    await fs.mkdir(path.join(this.root, 'videos'), { recursive: true });
-  }
   videoDir(id: string): string { return path.join(this.root, 'videos', validId(id)); }
-  private collectionFile(id: string): string { return path.join(this.root, 'collections', `${validId(id)}.json`); }
+  protected collectionFile(id: string): string { return path.join(this.root, 'collections', `${validId(id)}.json`); }
   async collections(): Promise<Collection[]> {
-    await this.init();
-    const files = (await fs.readdir(path.join(this.root, 'collections'))).filter(f => /^[\da-f-]+\.json$/i.test(f));
-    return (await Promise.all(files.map(async f => JSON.parse(await fs.readFile(path.join(this.root, 'collections', f), 'utf8')) as Collection))).sort((a,b) => a.name.localeCompare(b.name));
+    const directory = path.join(this.root, 'collections');
+    const files = (await fs.readdir(directory)).filter(f => /^[\da-f-]+\.json$/i.test(f));
+    const contents = await Promise.all(files.map(file => optionalText(path.join(directory, file))));
+    return contents.flatMap(raw => raw === undefined ? [] : [JSON.parse(raw) as Collection])
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
   async videos(): Promise<Video[]> {
-    await this.init();
     const entries = await fs.readdir(path.join(this.root, 'videos'), { withFileTypes: true });
     const result: Video[] = [];
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-      result.push(await this.video(entry.name));
+      try { result.push(await this.video(entry.name)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
     return result.sort((a,b) => b.importedAt.localeCompare(a.importedAt));
   }
@@ -55,6 +47,37 @@ export class LibraryStore {
     if (c.id !== id || typeof c.name !== 'string') throw new LocalizedError('invalidCollection');
     return c;
   }
+  async transcript(id: string): Promise<Transcript | undefined> {
+    const text = await optionalText(path.join(this.videoDir(id), 'transcript.json'));
+    return text ? parseTranscript(JSON.parse(text)) : undefined;
+  }
+  async editedText(id: string): Promise<string | undefined> {
+    return optionalText(path.join(this.videoDir(id), 'transcript.md'));
+  }
+  async text(id: string): Promise<string> { return await this.editedText(id) ?? ''; }
+  async hasTranscript(id: string): Promise<boolean> {
+    try {
+      const entries = await fs.readdir(this.videoDir(id), { withFileTypes: true });
+      return entries.some(entry => entry.isFile() && ['transcript.md', 'transcript.json'].includes(entry.name));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+}
+export class LibraryStore extends LibraryReader {
+  private serial: Promise<unknown> = Promise.resolve();
+  private mutate<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.serial.then(action);
+    this.serial = result.catch(() => {});
+    return result;
+  }
+  async init(): Promise<void> {
+    await fs.mkdir(path.join(this.root, 'collections'), { recursive: true });
+    await fs.mkdir(path.join(this.root, 'videos'), { recursive: true });
+  }
+  override async collections(): Promise<Collection[]> { await this.init(); return super.collections(); }
+  override async videos(): Promise<Video[]> { await this.init(); return super.videos(); }
   createCollection(name: string): Promise<Collection> {
     return this.mutate(async () => {
       name = validName(name);
@@ -108,11 +131,6 @@ export class LibraryStore {
     });
   }
   async source(id: string): Promise<string> { const v = await this.video(id); return path.join(this.videoDir(id), v.fileName); }
-  async transcript(id: string): Promise<Transcript | undefined> {
-    const text = await optionalText(path.join(this.videoDir(id), 'transcript.json'));
-    return text ? parseTranscript(JSON.parse(text)) : undefined;
-  }
-  async text(id: string): Promise<string> { return await optionalText(path.join(this.videoDir(id), 'transcript.md')) ?? ''; }
   saveText(id: string, text: string): Promise<void> {
     return this.mutate(async () => {
       await this.video(id);

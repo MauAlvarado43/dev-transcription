@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Added a read-only MCP server for Codex, Claude Code, and Claude Desktop to list, search, and read saved transcripts with speakers and timestamps.
+- Kept sidebar video action menus open and usable while transcription progress updates.
+- When automatic processing fails on CUDA, a notification asks whether to retry on the GPU or continue on CPU instead of switching silently; out-of-memory errors are named in the prompt.
+
 ## [0.4.0]
 
 - Added English and Spanish interface catalogs, with English as the default.

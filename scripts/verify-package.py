@@ -15,6 +15,8 @@ required = {
     "extension/changelog.md",
     "extension/LICENSE.txt",
     "extension/dist/extension.js",
+    "extension/dist/mcp.cjs",
+    "extension/dist/mcp-licenses.txt",
     "extension/dist/webview.js",
     "extension/dist/webview.css",
     "extension/media/dev-transcription.svg",
@@ -51,4 +53,4 @@ with zipfile.ZipFile(asset) as bundle:
         if bundle.read(f"extension/python/{name}") != (root / "python" / name).read_bytes():
             raise SystemExit(f"Packaged Python worker is out of date: {name}")
 
-print(f"Verified {asset.name}: metadata, bundled UI and Python worker; no development or local data files.")
+print(f"Verified {asset.name}: metadata, bundled UI, MCP server, and Python worker; no development or local data files.")

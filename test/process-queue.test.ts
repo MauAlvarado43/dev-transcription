@@ -43,7 +43,7 @@ test('queue runs one job at a time, skips cancelled jobs and preserves previous 
   const failures: string[] = [];
   let finish!: () => void;
   const finished = new Promise<void>(resolve => { finish = resolve; });
-  const queue = new TranscriptionQueue(store, fakeEngine, completed => { if (completed === videos[3]!.id) finish(); }, message => failures.push(message));
+  const queue = new TranscriptionQueue(store, fakeEngine, completed => { if (completed === videos[3]!.id) finish(); }, message => failures.push(message), async () => undefined);
   t.after(() => queue.dispose());
   for (const v of videos) await queue.add(v.id);
   await queue.add(videos[0]!.id);
@@ -70,8 +70,28 @@ test('cancelling an active transcription cannot replace saved text', async t => 
     started(); await new Promise<void>(r => signal.addEventListener('abort', () => r(), { once: true }));
     return { version: 1, model: 'test', language: 'es', device: 'cpu', duration: 1, segments: [] };
   } } as unknown as Engine;
-  const queue = new TranscriptionQueue(store, engine, () => { if (!queue.has(v.id)) finished(); }, () => assert.fail('Cancellation should not report a failure'));
+  const queue = new TranscriptionQueue(store, engine, () => { if (!queue.has(v.id)) finished(); }, () => assert.fail('Cancellation should not report a failure'), async () => undefined);
   t.after(() => queue.dispose());
   await queue.add(v.id); await starting; queue.cancel(v.id); await ending;
   assert.equal(await store.text(v.id), 'Conservar'); assert.equal(await store.transcript(v.id), undefined);
+});
+test('a GPU failure asks with the video title and passes the choice back to the engine', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'transcription-gpu-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new LibraryStore(path.join(root, 'library')); await store.init();
+  const c = await store.createCollection('Test'); const source = path.join(root, 'source.mp4'); await fs.writeFile(source, 'video');
+  const v = await store.importVideo(c.id, source);
+  let choice: string | undefined;
+  const engine = { root, async transcribe(_input: string, _output: string, _signal: AbortSignal, _event: unknown, gpuFailed: (error: string) => Promise<string | undefined>) {
+    choice = await gpuFailed('CUDA failed with error out of memory');
+    return { version: 1, model: 'test', language: 'es', device: 'cpu', duration: 1, segments: [] };
+  } } as unknown as Engine;
+  const asked: string[][] = [];
+  let finished!: () => void; const ending = new Promise<void>(r => { finished = r; });
+  const queue = new TranscriptionQueue(store, engine, completed => { if (completed) finished(); }, message => assert.fail(message),
+    async (title, error) => { asked.push([title, error]); return 'cpu'; });
+  t.after(() => queue.dispose());
+  await queue.add(v.id); await ending;
+  assert.deepEqual(asked, [[v.title, 'CUDA failed with error out of memory']]);
+  assert.equal(choice, 'cpu');
 });
